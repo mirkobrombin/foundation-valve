@@ -1,0 +1,100 @@
+package valve
+
+import std.format
+import std.text
+
+// Brings numbers without ever waiting for the reader, and returns how often it
+// found no room.
+task bring(
+    $into Sender<String>,
+    $taken Receiver<bool>,
+    room usize,
+    count usize
+) usize {
+    var sent usize = 0
+    var held usize = 0
+    var full usize = 0
+    while sent < count {
+        while held < room && sent < count {
+            const next = into.send(format.U64(u64.From(sent)))
+            next else {
+                return 1000000
+            }
+            sent += 1
+            held += 1
+        }
+        select {
+            const one = taken.receive(): {
+                held -= 1
+            }
+            timeout 1.milliseconds: {
+                full += 1
+            }
+            else error: {
+                return 2000000
+            }
+        }
+    }
+    full
+}
+
+task take(
+    $out Receiver<String>,
+    $first Task<void>,
+    count usize
+) bool {
+    $first.wait()
+    var at usize = 0
+    while at < count {
+        const received = out.receive()
+        const value = received else {
+            return false
+        }
+        if !text.Equal(value, format.U64(u64.From(at))) return false
+        at += 1
+    }
+    // The sender has gone.
+    const received = out.receive()
+    const rest = received else {
+        return true
+    }
+    discard rest
+    false
+}
+
+task rest() void {
+    const Channel { sender receiver } = channel<bool>(0)
+    select {
+        const never = receiver.receive(): {}
+        timeout 20.milliseconds: {}
+        else error: {}
+    }
+    discard sender
+}
+
+test "values arrive in order" {
+    const Valve { Room Into Taken Out Passing } = New<String>(4)
+    expect(Room == 4)
+    const bringing = spawn bring($Into, $Taken, Room, 1000)
+    const taking = spawn take($Out, spawn rest(), 1000)
+    const full = $bringing.wait()
+    // While the reader rested, the other one went on with its own work.
+    expect(full > 0 && full < 1000)
+    const isGood = $taking.wait()
+    expect(isGood)
+    $Passing.wait()
+}
+
+test "the sender notices when the reader goes" {
+    const Valve { Room Into Taken Out Passing } = New<String>(0)
+    expect(Room == 1)
+    forget($Out)
+    const bringing = spawn bring($Into, $Taken, Room, 10)
+    const full = $bringing.wait()
+    expect(full >= 1000000)
+    $Passing.wait()
+}
+
+fn forget($out Receiver<String>) void {
+    discard out
+}

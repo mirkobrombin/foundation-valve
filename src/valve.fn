@@ -1,0 +1,59 @@
+package valve
+
+// A channel that tells its sender when values were taken. A task that has
+// other things to do besides sending never has to wait for a slow reader: it
+// stops bringing values when there is no room, and goes on when some were
+// taken.
+struct Valve<T> {
+    // Holds how many values may be on their way.
+    Room usize
+    // Takes the values. Sending never waits as long as no more than `Room`
+    // values were sent and not yet taken.
+    Into Sender<T>
+    // Gives one `true` for each value that was taken. It ends when nobody
+    // reads any more.
+    Taken Receiver<bool>
+    // Gives the values to the reader, in order. It ends when the sender has
+    // gone and all were taken.
+    Out Receiver<T>
+    // Holds the task that passes the values on. Keep it as long as `Into`.
+    Passing Task<void>
+}
+
+// Makes a valve with room for a number of values, at least one.
+fn New<T>(room usize) Valve<T> {
+    const least usize = 1
+    const count = room if room > least else least
+    const size = u64.From(count)
+    const Channel { sender as into receiver as passed } = channel<T>(size)
+    const Channel { sender as told receiver as taken } = channel<bool>(size)
+    // The value that the passing task holds counts as one that is not taken.
+    const Channel { sender as out receiver as last } = channel<T>(0)
+    Valve<T> {
+        Room = count
+        Into = into
+        Taken = taken
+        Out = last
+        Passing = spawn pass<T>($passed, $told, $out)
+    }
+}
+
+task pass<T>(
+    $from Receiver<T>,
+    $told Sender<bool>,
+    $out Sender<T>
+) void {
+    while true {
+        const received = from.receive()
+        const value = received else {
+            return
+        }
+        const sent = out.send($value)
+        sent else {
+            return
+        }
+        const counted = told.send(true)
+        // The sender may be gone, and what it has sent still counts.
+        discard counted
+    }
+}
